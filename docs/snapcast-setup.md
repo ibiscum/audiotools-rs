@@ -185,6 +185,61 @@ and replace `hardware:Digital` with the correct control name.
 Each Snapclient can play one Snapserver stream at a time (for example `MPD` or
 `AirPlay`). Select the stream from Snapcast control UI/CLI.
 
+### UI: set stream and zone combinations (Snapweb)
+
+Open `http://<SNAPSERVER_IP>:1780` in a browser.
+
+- To play on `1st machine only`:
+  - Keep Snapclient 1 in its own group.
+  - Select stream `MPD` or `AirPlay` for that group.
+- To play on `2nd machine only`:
+  - Keep Snapclient 2 in its own group.
+  - Select stream `MPD` or `AirPlay` for that group.
+- To play on `1st + 2nd` together:
+  - Merge both clients into one group.
+  - Select one stream for the merged group (both clients follow that stream).
+
+In Snapweb, grouping is done by moving clients between groups; stream selection
+is per group (not per individual client once grouped).
+
+### CLI: JSON-RPC examples
+
+List current streams, groups, and client IDs:
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":1,"jsonrpc":"2.0","method":"Server.GetStatus"}'
+```
+
+Set a group's stream to `MPD`:
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":2,"jsonrpc":"2.0","method":"Group.SetStream","params":{"id":"<group-id>","stream_id":"<mpd-stream-id>"}}'
+```
+
+Set a group's stream to `AirPlay`:
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":3,"jsonrpc":"2.0","method":"Group.SetStream","params":{"id":"<group-id>","stream_id":"<airplay-stream-id>"}}'
+```
+
+Put clients into a specific group (example: make a shared `1st + 2nd` zone):
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":4,"jsonrpc":"2.0","method":"Group.SetClients","params":{"id":"<group-id>","clients":["<client1-id>","<client2-id>"]}}'
+```
+
+To keep independent zones, keep different client lists per group (for example
+one group with only `<client1-id>` and another with only `<client2-id>`), then
+set each group stream with `Group.SetStream`.
+
 ## 6a. User-selected zone combinations + automatic source selection
 
 Use Snapcast groups for the zone combination (chosen by user), and

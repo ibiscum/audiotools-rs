@@ -58,6 +58,9 @@ See [docs/lastfm-scrobbler.md](docs/lastfm-scrobbler.md) for setup and service i
 `stream-arbiter` watches Snapcast stream activity and switches selected groups
 to the highest-priority active source.
 
+See [docs/stream-arbiter.md](docs/stream-arbiter.md) for selection logic,
+environment variables, failure behavior, and logging details.
+
 Quick run:
 
 ```bash
@@ -69,6 +72,10 @@ cargo run -p stream-arbiter
 `volume-arbiter` bridges source volume to Snapcast client/group volume:
 MPD volume is read directly from MPD, and AirPlay volume can be read from a
 Shairport-updated file.
+
+See [docs/volume-arbiter.md](docs/volume-arbiter.md) for source mapping rules,
+environment variables, supported AirPlay file formats, and logging/failure
+behavior.
 
 Quick run:
 
