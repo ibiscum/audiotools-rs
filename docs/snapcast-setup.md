@@ -139,10 +139,18 @@ source = pipe:///tmp/snapfifo-airplay?name=AirPlay&mode=read&sampleformat=44100:
 
 ## 4. Snapclient on same machine (ALSA output with hardware mixer)
 
-In [/etc/default/snapclient](/etc/default/snapclient), keep/use:
+In [/etc/default/snapclient](/etc/default/snapclient), use URL-style server
+configuration (recommended over deprecated `--host`/`--port`):
 
 ```bash
-SNAPCLIENT_OPTS="--host 127.0.0.1 --player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital"
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://127.0.0.1:1780"
+```
+
+If you use TLS for Snapserver HTTP/WebSocket control, use `wss://` and a CA
+certificate:
+
+```bash
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital --server-cert /path/to/ca.crt wss://<SNAPSERVER_HOST>:1780"
 ```
 
 Why: `--mixer hardware:Digital` lets Snapclient control the HiFiBerry hardware
