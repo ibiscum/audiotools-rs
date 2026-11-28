@@ -5,7 +5,7 @@
 - [Install](#install)
 - [maintain-album-art](#maintain-album-art)
 - [scale-cover](#scale-cover)
-- [lastfm-scrobbler](#lastfm-scrobbler)
+- [scrobbler](#scrobbler)
 - [stream-arbiter](#stream-arbiter)
 - [volume-arbiter](#volume-arbiter)
 
@@ -16,7 +16,7 @@ From the workspace root, install each application by path:
 ```bash
 cargo install --path maintain-album-art
 cargo install --path scale-cover
-cargo install --path lastfm-scrobbler
+cargo install --path scrobbler
 cargo install --path stream-arbiter
 cargo install --path volume-arbiter
 ```
@@ -49,14 +49,17 @@ Quick run (from a directory containing `folder.jpg`):
 cargo run -p scale-cover
 ```
 
-## lastfm-scrobbler
+## scrobbler
 
-See [docs/lastfm-scrobbler.md](docs/lastfm-scrobbler.md) for setup and service instructions.
+See [docs/scrobbler.md](docs/scrobbler.md) for setup and service instructions.
 
 ## stream-arbiter
 
 `stream-arbiter` watches Snapcast stream activity and switches selected groups
 to the highest-priority active source.
+
+See [docs/stream-arbiter.md](docs/stream-arbiter.md) for selection logic,
+environment variables, failure behavior, and logging details.
 
 Quick run:
 
@@ -69,6 +72,10 @@ cargo run -p stream-arbiter
 `volume-arbiter` bridges source volume to Snapcast client/group volume:
 MPD volume is read directly from MPD, and AirPlay volume can be read from a
 Shairport-updated file.
+
+See [docs/volume-arbiter.md](docs/volume-arbiter.md) for source mapping rules,
+environment variables, supported AirPlay file formats, and logging/failure
+behavior.
 
 Quick run:
 

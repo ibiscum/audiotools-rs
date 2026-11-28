@@ -1,17 +1,15 @@
-# lastfm-scrobbler
+# scrobbler
 
-This workspace application reads playback metadata from Shairport Sync and/or
+This application reads playback metadata from Shairport Sync and/or
 MPD, sends Last.fm “Now Playing” updates, and attempts to scrobble recognized
 tracks.
 
-The package manifest is at `lastfm-scrobbler/Cargo.toml`; its implementation is
-in [`src/main.rs`](../lastfm-scrobbler/src/main.rs). Run the following commands
-from the workspace root.
-
 ## Requirements
 
-- Shairport Sync with at least one metadata interface enabled (`pipe`, native
-  DBus, or MPRIS).
+- A playback source for the selected backend:
+  - Shairport Sync with at least one metadata interface enabled (`pipe`,
+    native DBus, or MPRIS), and/or
+  - MPD with MPRIS exposure (for MPD-only `mpris` setups, or `auto` mode).
 - A Last.fm account and API key/shared secret.
 - The Last.fm account username and password used for password authentication.
 - Select an input mode via `LASTFM_INPUT_BACKEND` (`pipe`, `dbus`, `mpris`, or
@@ -40,6 +38,40 @@ track metadata (`title`, `artist`, `album`).
 At `info` level, successful Last.fm responses are also logged as accepted
 (`Last.fm accepted ...`), including normalized response metadata and scrobble
 timestamp.
+
+### Enable debug logging
+
+To enable debug logs for the `systemd --user` service:
+
+1. Create/edit an override:
+
+   ```bash
+   systemctl --user edit scrobbler
+   ```
+
+2. Add:
+
+   ```ini
+   [Service]
+   Environment="RUST_LOG=debug"
+   ```
+
+3. Reload and restart:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user restart scrobbler
+   ```
+
+4. Follow logs live:
+
+   ```bash
+   journalctl --user -u scrobbler -f --no-pager
+   ```
+
+At debug level, additional metadata diagnostics are logged.
+For native DBus and MPRIS backends, metadata snapshot updates are logged
+(status, artist, title, album, track number, duration).
 
 ### Input backend configuration
 
@@ -77,6 +109,12 @@ Configure environment variables for the selected backend:
     `pipe`)
   - MPD endpoint: `MPD_HOST` (default `127.0.0.1`), `MPD_PORT` (default
     `6600`), optional `MPD_PASSWORD`
+- Optional metadata profile filter (DBus/MPRIS paths):
+  - `LASTFM_APPLE_MUSIC_PROFILE_ONLY` (`1/true/yes/on`) enables Apple Music
+    profile filtering and drops snapshots that do not contain:
+    - `mpris:trackid` as ObjectPath
+    - non-empty `xesam:artist`
+    - non-empty `xesam:title`
 
 Note: the `pipe` backend currently supports Shairport Sync metadata format
 only (XML/DMAP items from Shairport's metadata pipe).
@@ -88,7 +126,7 @@ If `auto` is selected, configure Shairport variables according to
 
 #### Automatic source arbitration (`LASTFM_INPUT_BACKEND=auto`)
 
-In `auto` mode, `lastfm-scrobbler` runs separate workers for:
+In `auto` mode, `scrobbler` runs separate workers for:
 - MPD (event-driven via MPD `idle player` events)
 - Shairport Sync (via the selected Shairport backend)
 
@@ -138,7 +176,7 @@ report the same track.
 
    You should see XML `<item>...</item>` records.
 
-   **Warning:** only read the pipe directly while the `lastfm-scrobbler`
+   **Warning:** only read the pipe directly while the `scrobbler`
    service is **stopped**. A FIFO delivers each byte to exactly one reader, so
    a second reader (such as `cat`) steals metadata items from the service.
    This causes missing or partial tracks (e.g. empty album fields) and skipped
@@ -146,7 +184,7 @@ report the same track.
    instead:
 
    ```bash
-   journalctl -u lastfm-scrobbler -f --no-pager
+   journalctl --user -u scrobbler -f --no-pager
    ```
 
 5. If you use a different pipe path, set it for this service:
@@ -202,7 +240,7 @@ report the same track.
 ### Detailed setup: MPD via MPRIS
 
 Use this path when you want to scrobble tracks played by MPD. The
-`lastfm-scrobbler` process reads MPRIS metadata, so MPD must expose an MPRIS
+`scrobbler` process reads MPRIS metadata, so MPD must expose an MPRIS
 service (commonly through `mpDris2`).
 
 If you also run Shairport Sync and want automatic switching between MPD and
@@ -263,7 +301,7 @@ Package names by distro:
 
   Replace `org.mpris.MediaPlayer2.mpd` with the discovered service name.
 
-5. Configure `lastfm-scrobbler` to use MPRIS and the discovered MPD service.
+5. Configure `scrobbler` to use MPRIS and the discovered MPD service.
 
   In the service unit or drop-in:
 
@@ -284,14 +322,14 @@ Package names by distro:
 
   ```bash
   systemctl --user daemon-reload
-  systemctl --user restart lastfm-scrobbler
-  systemctl --user status lastfm-scrobbler --no-pager
+  systemctl --user restart scrobbler
+  systemctl --user status scrobbler --no-pager
   ```
 
 7. Validate end-to-end behavior while playing music in MPD.
 
   ```bash
-  journalctl --user -u lastfm-scrobbler -f --no-pager
+  journalctl --user -u scrobbler -f --no-pager
   ```
 
   Look for log lines similar to:
@@ -332,13 +370,13 @@ Troubleshooting:
 
    ```bash
    systemctl --user daemon-reload
-   systemctl --user restart lastfm-scrobbler
+   systemctl --user restart scrobbler
    ```
 
 4. Verify authentication succeeded:
 
    ```bash
-   journalctl --user -u lastfm-scrobbler -n 100 --no-pager
+   journalctl --user -u scrobbler -n 100 --no-pager
    ```
 
    On successful startup, the app logs:
@@ -360,22 +398,32 @@ Authentication details for this application:
 ## Build
 
 ```bash
-cargo build --release -p lastfm-scrobbler
-sudo install -m 755 target/release/lastfm-scrobbler /usr/local/bin/
+cargo build --release -p scrobbler
+sudo install -m 755 target/release/scrobbler /usr/local/bin/
 ```
+
+## Upgrade from `lastfm-scrobbler`
+
+The Cargo package and executable are now named `scrobbler`. Update existing
+Cargo commands and service `ExecStart` paths accordingly. Existing systemd unit
+files are not renamed automatically; stop and disable the old unit, rename the
+unit file and update its references from `lastfm-scrobbler.service`, then
+reload systemd and enable the new `scrobbler` unit. The default SQLite queue path
+(`/var/lib/shairport-scrobbler/scrobble-queue.sqlite3`) is unchanged so queued
+scrobbles remain available after upgrading.
 
 ## Run as `systemd --user` services (headless-safe full stack)
 
 This is the recommended deployment for headless systems when you run:
 - `mpd`
 - `mpdris2`
-- `lastfm-scrobbler`
+- `scrobbler`
 - `shairport-sync`
 - `snapserver`
 - `snapclient`
 
 Using one dedicated user for all of them keeps DBus/session access consistent
-(`mpdris2` + MPRIS + `lastfm-scrobbler`) and avoids cross-bus/system-vs-user
+(`mpdris2` + MPRIS + `scrobbler`) and avoids cross-bus/system-vs-user
 permission issues.
 
 ### 1. Create/use a dedicated audio user and keep user services alive
@@ -432,22 +480,22 @@ How to fulfill this requirement reliably:
 4. After package upgrades, verify service health:
 
    ```bash
-   systemctl --user status mpd mpdris2 shairport-sync snapserver snapclient lastfm-scrobbler --no-pager
-   journalctl --user -u mpd -u shairport-sync -u lastfm-scrobbler -n 100 --no-pager
+   systemctl --user status mpd mpdris2 shairport-sync snapserver snapclient scrobbler --no-pager
+   journalctl --user -u mpd -u shairport-sync -u scrobbler -n 100 --no-pager
    ```
 
 Optional but recommended:
 - Keep `~/.config/mpd/`, `~/.config/shairport-sync/`, and
   `~/.config/systemd/user/` in version control.
 
-### 3. Build and install `lastfm-scrobbler` for that user
+### 3. Build and install `scrobbler` for that user
 
 Run as `<USER>` (not root):
 
 ```bash
-cargo build --release -p lastfm-scrobbler
+cargo build --release -p scrobbler
 install -d -m 755 ~/.local/bin
-install -m 755 target/release/lastfm-scrobbler ~/.local/bin/lastfm-scrobbler
+install -m 755 target/release/scrobbler ~/.local/bin/scrobbler
 ```
 
 ### 4. Prepare config and runtime paths
@@ -617,11 +665,11 @@ RestartSec=2
 WantedBy=default.target
 ```
 
-`lastfm-scrobbler.service`:
+`scrobbler.service`:
 
 ```ini
 [Unit]
-Description=lastfm-scrobbler
+Description=scrobbler
 After=network-online.target mpdris2.service
 Wants=network-online.target
 Requires=mpdris2.service
@@ -641,6 +689,8 @@ Environment="MPD_PORT=6600"
 # Environment="MPRIS_BUS=session"
 # Environment="MPRIS_SERVICE=org.mpris.MediaPlayer2.ShairportSync"
 # Environment="MPRIS_PATH=/org/mpris/MediaPlayer2"
+# Optional: strict Apple Music profile filtering on DBus/MPRIS snapshots.
+# Environment="LASTFM_APPLE_MUSIC_PROFILE_ONLY=1"
 # For production, prefer encrypted credentials (section below).
 Environment="LASTFM_API_KEY=your_api_key"
 Environment="LASTFM_API_SECRET=your_api_secret"
@@ -648,7 +698,7 @@ Environment="LASTFM_USERNAME=your_username"
 Environment="LASTFM_PASSWORD=your_password"
 # Optional:
 # Environment="RUST_LOG=info"
-ExecStart=%h/.local/bin/lastfm-scrobbler
+ExecStart=%h/.local/bin/scrobbler
 Restart=always
 RestartSec=5
 
@@ -663,8 +713,8 @@ MPRIS service name, set `MPRIS_SERVICE` to that value (when using MPRIS input).
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now mpd mpdris2 shairport-sync snapserver snapclient lastfm-scrobbler
-systemctl --user status mpd mpdris2 shairport-sync snapserver snapclient lastfm-scrobbler --no-pager
+systemctl --user enable --now mpd mpdris2 shairport-sync snapserver snapclient scrobbler
+systemctl --user status mpd mpdris2 shairport-sync snapserver snapclient scrobbler --no-pager
 ```
 
 ### 8. Validate the stack end-to-end
@@ -678,13 +728,13 @@ busctl --user list | grep -E 'org\.mpris\.MediaPlayer2'
 Check all logs:
 
 ```bash
-journalctl --user -u mpd -u mpdris2 -u shairport-sync -u snapserver -u snapclient -u lastfm-scrobbler -n 200 --no-pager
+journalctl --user -u mpd -u mpdris2 -u shairport-sync -u snapserver -u snapclient -u scrobbler -n 200 --no-pager
 ```
 
 Follow scrobbler logs live:
 
 ```bash
-journalctl --user -u lastfm-scrobbler -f --no-pager
+journalctl --user -u scrobbler -f --no-pager
 ```
 
 Look for:
@@ -716,7 +766,7 @@ Look for:
 ## Using encrypted systemd credentials (recommended)
 
 This avoids keeping Last.fm secrets directly in unit `Environment=...` values.
-With current `lastfm-scrobbler`, no wrapper script is required.
+With current `scrobbler`, no wrapper script is required.
 
 ### 1. Create encrypted credential files
 
@@ -742,12 +792,12 @@ chmod 600 ~/.config/credstore.encrypted/*
 Create/edit a drop-in:
 
 ```bash
-systemctl --user edit lastfm-scrobbler
+systemctl --user edit scrobbler
 ```
 
 Drop-in files for this service are stored in:
 
-`~/.config/systemd/user/lastfm-scrobbler.service.d/`
+`~/.config/systemd/user/scrobbler.service.d/`
 
 Naming:
 - default (recommended): `override.conf`
@@ -771,16 +821,16 @@ LoadCredentialEncrypted=lastfm_password:%h/.config/credstore.encrypted/lastfm_pa
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user restart lastfm-scrobbler
-systemctl --user status lastfm-scrobbler --no-pager
-systemctl --user cat lastfm-scrobbler --no-pager
+systemctl --user restart scrobbler
+systemctl --user status scrobbler --no-pager
+systemctl --user cat scrobbler --no-pager
 ```
 
 ### 4. Verify no secrets are exposed in unit environment
 
 ```bash
-systemctl --user show lastfm-scrobbler -p Environment --no-pager
-journalctl --user -u lastfm-scrobbler -n 50 --no-pager
+systemctl --user show scrobbler -p Environment --no-pager
+journalctl --user -u scrobbler -n 50 --no-pager
 ```
 
 ### Optional: explicit file-variable mapping
@@ -806,7 +856,7 @@ Environment="LASTFM_PASSWORD_FILE=%d/lastfm_password"
   start.
 - Decrypted values are exposed as files under `$CREDENTIALS_DIRECTORY`
   (runtime path under `/run/credentials/...`) for that service.
-- `lastfm-scrobbler` can read these files directly (via
+- `scrobbler` can read these files directly (via
   `CREDENTIALS_DIRECTORY` auto-discovery or `LASTFM_*_FILE` variables).
 - At stop/restart, runtime credential files are removed and recreated.
 
@@ -874,12 +924,22 @@ stateDiagram-v2
 
 ## Behavior
 
-- Reads metadata from exactly one selected backend: `pipe`, `dbus`, or
-  `mpris`.
+- Reads metadata according to `LASTFM_INPUT_BACKEND`:
+  - `pipe`, `dbus`, or `mpris`: exactly one selected backend
+  - `auto`: MPD plus one selected Shairport backend with source arbitration
 - In `pipe` mode, decodes Shairport XML/Base64 metadata items (Shairport Sync
   format only).
 - Uses the `core` DMAP fields `minm` (title), `asar` (artist), and `asal`
   (album). The `ssnc` events `mdst` and `mden` delimit metadata blocks.
+- Logs backend metadata snapshots (status/title/artist/album/track-number/
+  duration) at debug level for native DBus and MPRIS paths.
+- Tracks source identity (`snam` source name, `snua` source user-agent) as part
+  of the current track state so later per-track filtering logic can use it.
+- Optional Apple Music profile filtering can be enabled for DBus/MPRIS metadata
+  (`LASTFM_APPLE_MUSIC_PROFILE_ONLY=1`) to keep only snapshots with
+  `mpris:trackid`, `xesam:artist`, and `xesam:title`.
+- When Apple Music profile filtering is enabled, filtered-out DBus/MPRIS
+  snapshots are logged on state transitions (skip/resume), not every poll.
 - Sends a “Now Playing” update when a new track is recognized. The `pend` and
   `pfls` events mark playback stopped or paused; `prsm` and `pbeg` mark it
   resumed or started.

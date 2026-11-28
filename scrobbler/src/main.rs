@@ -1,5 +1,6 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use dbus::arg::{PropMap, RefArg};
+use dbus::Path as DbusPath;
+use dbus::arg::{self, PropMap, RefArg};
 use dbus::blocking::Connection as DbusConnection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::Properties;
 use env_logger::{Builder, Env, Target};
@@ -32,6 +33,8 @@ struct TrackInfo {
 struct PlayerState {
     pending: TrackInfo,
     current: TrackInfo,
+    pending_source_identity: SourceIdentity,
+    current_source_identity: SourceIdentity,
     pending_duration: Option<Duration>,
     current_duration: Option<Duration>,
     segment_started_at: Option<Instant>,
@@ -46,6 +49,21 @@ struct MetadataItem {
     item_code: String,
     decoded_text: String,
     decoded_bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SourceIdentity {
+    source_name: Option<String>,
+    source_user_agent: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct AppleMusicTrackMetadata {
+    title: String,
+    artist: String,
+    album: Option<String>,
+    track_number: Option<i64>,
+    length_micros: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +92,8 @@ struct PlaybackSnapshot {
     title: String,
     artist: String,
     album: String,
+    source_identity: SourceIdentity,
+    track_number: Option<i64>,
     duration: Option<Duration>,
     is_playing: bool,
 }
@@ -262,6 +282,8 @@ impl Default for PlayerState {
         Self {
             pending: TrackInfo::default(),
             current: TrackInfo::default(),
+            pending_source_identity: SourceIdentity::default(),
+            current_source_identity: SourceIdentity::default(),
             pending_duration: None,
             current_duration: None,
             segment_started_at: None,
@@ -679,6 +701,12 @@ fn parse_auto_shairport_backend() -> ShairportBackend {
     }
 }
 
+fn parse_apple_music_profile_filter() -> bool {
+    env::var("LASTFM_APPLE_MUSIC_PROFILE_ONLY")
+        .map(|value| is_truthy_flag(&value))
+        .unwrap_or(false)
+}
+
 fn run_source_event_loop(
     source_rx: mpsc::Receiver<SourceEvent>,
     state: &Arc<Mutex<PlayerState>>,
@@ -765,17 +793,30 @@ fn run_mpris_worker_loop(source_tx: mpsc::Sender<SourceEvent>, source: SourceKin
     let service = env::var("MPRIS_SERVICE").unwrap_or(default_service);
     let path = env::var("MPRIS_PATH").unwrap_or_else(|_| "/org/mpris/MediaPlayer2".to_string());
     let conn = open_dbus_connection(&bus);
+    let apple_music_profile_only = parse_apple_music_profile_filter();
 
     info!(
         "Using MPRIS backend on {} bus: service={}, path={}",
         bus, service, path
     );
+    if apple_music_profile_only {
+        info!("Apple Music profile filter enabled for MPRIS snapshots.");
+    }
     let mut last_snapshot = None;
+    let mut last_filtered_out = false;
 
     loop {
-        match read_mpris_snapshot(&conn, &service, &path) {
-            Ok(snapshot) => {
-                emit_snapshot_if_changed(source, &snapshot, &source_tx, &mut last_snapshot)
+        match read_mpris_snapshot(&conn, &service, &path, apple_music_profile_only) {
+            Ok((snapshot, _identity, filtered_out)) => {
+                if filtered_out && !last_filtered_out {
+                    debug!("MPRIS snapshot skipped by Apple Music profile filter.");
+                } else if !filtered_out && last_filtered_out {
+                    debug!("MPRIS snapshot matched Apple Music profile filter again.");
+                }
+                last_filtered_out = filtered_out;
+                if emit_snapshot_if_changed(source, &snapshot, &source_tx, &mut last_snapshot) {
+                    log_backend_metadata_snapshot("MPRIS", &snapshot);
+                }
             }
             Err(err) => warn!("MPRIS read error: {}", err),
         }
@@ -798,17 +839,30 @@ fn run_native_dbus_worker_loop(source_tx: mpsc::Sender<SourceEvent>, source: Sou
     let path =
         env::var("SHAIRPORT_DBUS_PATH").unwrap_or_else(|_| "/org/gnome/ShairportSync".to_string());
     let conn = open_dbus_connection(&bus);
+    let apple_music_profile_only = parse_apple_music_profile_filter();
 
     info!(
         "Using native DBus backend on {} bus: service={}, path={}",
         bus, service, path
     );
+    if apple_music_profile_only {
+        info!("Apple Music profile filter enabled for native DBus snapshots.");
+    }
     let mut last_snapshot = None;
+    let mut last_filtered_out = false;
 
     loop {
-        match read_native_dbus_snapshot(&conn, &service, &path) {
-            Ok(snapshot) => {
-                emit_snapshot_if_changed(source, &snapshot, &source_tx, &mut last_snapshot)
+        match read_native_dbus_snapshot(&conn, &service, &path, apple_music_profile_only) {
+            Ok((snapshot, _identity, filtered_out)) => {
+                if filtered_out && !last_filtered_out {
+                    debug!("Native DBus snapshot skipped by Apple Music profile filter.");
+                } else if !filtered_out && last_filtered_out {
+                    debug!("Native DBus snapshot matched Apple Music profile filter again.");
+                }
+                last_filtered_out = filtered_out;
+                if emit_snapshot_if_changed(source, &snapshot, &source_tx, &mut last_snapshot) {
+                    log_backend_metadata_snapshot("DBus", &snapshot);
+                }
             }
             Err(err) => warn!("DBus read error: {}", err),
         }
@@ -952,6 +1006,8 @@ fn read_mpd_snapshot(
         title,
         artist,
         album,
+        source_identity: SourceIdentity::default(),
+        track_number: None,
         duration,
         is_playing,
     })
@@ -994,9 +1050,9 @@ fn emit_snapshot_if_changed(
     snapshot: &PlaybackSnapshot,
     source_tx: &mpsc::Sender<SourceEvent>,
     last_snapshot: &mut Option<PlaybackSnapshot>,
-) {
+) -> bool {
     if last_snapshot.as_ref() == Some(snapshot) {
-        return;
+        return false;
     }
 
     *last_snapshot = Some(snapshot.clone());
@@ -1006,6 +1062,31 @@ fn emit_snapshot_if_changed(
     }) {
         panic!("Failed to send source event: {}", err);
     }
+    true
+}
+
+fn log_backend_metadata_snapshot(backend: &str, snapshot: &PlaybackSnapshot) {
+    let duration_ms = snapshot
+        .duration
+        .map(|duration| duration.as_millis().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let track_number = snapshot
+        .track_number
+        .map(|track_number| track_number.to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    debug!(
+        "{backend} metadata snapshot: status={}, artist='{}', title='{}', album='{}', track_number={}, duration_ms={}",
+        if snapshot.is_playing {
+            "playing"
+        } else {
+            "paused_or_stopped"
+        },
+        snapshot.artist,
+        snapshot.title,
+        snapshot.album,
+        track_number,
+        duration_ms
+    );
 }
 
 fn is_source_snapshot_active(snapshot: &PlaybackSnapshot) -> bool {
@@ -1024,53 +1105,144 @@ fn read_mpris_snapshot(
     conn: &DbusConnection,
     service: &str,
     path: &str,
-) -> Result<PlaybackSnapshot, dbus::Error> {
+    apple_music_profile_only: bool,
+) -> Result<(PlaybackSnapshot, SourceIdentity, bool), dbus::Error> {
     let proxy = conn.with_proxy(service, path, Duration::from_secs(2));
     let status: String = proxy.get("org.mpris.MediaPlayer2.Player", "PlaybackStatus")?;
     let metadata: PropMap = proxy.get("org.mpris.MediaPlayer2.Player", "Metadata")?;
+    let source_identity =
+        extract_source_identity(&metadata, &["snam", "xesam:snam"], &["snua", "xesam:snua"]);
 
-    Ok(PlaybackSnapshot {
-        title: propmap_first_string(&metadata, &["xesam:title", "title"]).unwrap_or_default(),
-        artist: propmap_first_string(&metadata, &["xesam:artist", "artist"]).unwrap_or_default(),
-        album: propmap_first_string(&metadata, &["xesam:album", "album"]).unwrap_or_default(),
-        duration: propmap_duration(
-            &metadata,
-            &[
-                ("mpris:length", DurationUnit::Micros),
-                ("duration", DurationUnit::Millis),
-            ],
-        ),
-        is_playing: is_playing_status(&status),
-    })
+    let is_playing = is_playing_status(&status);
+    let (snapshot, filtered_out) = if apple_music_profile_only {
+        if let Some(track) = extract_apple_music_track(&metadata) {
+            (
+                PlaybackSnapshot {
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album.unwrap_or_default(),
+                    source_identity: source_identity.clone(),
+                    track_number: track.track_number,
+                    duration: track
+                        .length_micros
+                        .map(|micros| Duration::from_micros(micros as u64)),
+                    is_playing,
+                },
+                false,
+            )
+        } else {
+            (
+                PlaybackSnapshot {
+                    title: String::new(),
+                    artist: String::new(),
+                    album: String::new(),
+                    source_identity: source_identity.clone(),
+                    track_number: None,
+                    duration: None,
+                    is_playing: false,
+                },
+                true,
+            )
+        }
+    } else {
+        (
+            PlaybackSnapshot {
+                title: propmap_first_string(&metadata, &["xesam:title", "title"])
+                    .unwrap_or_default(),
+                artist: propmap_first_string(&metadata, &["xesam:artist", "artist"])
+                    .unwrap_or_default(),
+                album: propmap_first_string(&metadata, &["xesam:album", "album"])
+                    .unwrap_or_default(),
+                source_identity: source_identity.clone(),
+                track_number: arg::prop_cast::<i64>(&metadata, "xesam:trackNumber").copied(),
+                duration: propmap_duration(
+                    &metadata,
+                    &[
+                        ("mpris:length", DurationUnit::Micros),
+                        ("duration", DurationUnit::Millis),
+                    ],
+                ),
+                is_playing,
+            },
+            false,
+        )
+    };
+
+    Ok((snapshot, source_identity, filtered_out))
 }
 
 fn read_native_dbus_snapshot(
     conn: &DbusConnection,
     service: &str,
     path: &str,
-) -> Result<PlaybackSnapshot, dbus::Error> {
+    apple_music_profile_only: bool,
+) -> Result<(PlaybackSnapshot, SourceIdentity, bool), dbus::Error> {
     let proxy = conn.with_proxy(service, path, Duration::from_secs(2));
     let status: String = proxy.get("org.gnome.ShairportSync.RemoteControl", "PlayerState")?;
     let metadata: PropMap = proxy.get("org.gnome.ShairportSync.RemoteControl", "Metadata")?;
+    let source_identity = extract_source_identity(&metadata, &["snam"], &["snua"]);
 
-    Ok(PlaybackSnapshot {
-        title: propmap_first_string(&metadata, &["xesam:title", "itemname", "title", "minm"])
-            .unwrap_or_default(),
-        artist: propmap_first_string(&metadata, &["xesam:artist", "artist", "asar"])
-            .unwrap_or_default(),
-        album: propmap_first_string(&metadata, &["xesam:album", "album", "asal"])
-            .unwrap_or_default(),
-        duration: propmap_duration(
-            &metadata,
-            &[
-                ("mpris:length", DurationUnit::Micros),
-                ("songtime", DurationUnit::Millis),
-                ("astm", DurationUnit::Millis),
-                ("duration", DurationUnit::Millis),
-            ],
-        ),
-        is_playing: is_playing_status(&status),
-    })
+    let is_playing = is_playing_status(&status);
+    let (snapshot, filtered_out) = if apple_music_profile_only {
+        if let Some(track) = extract_apple_music_track(&metadata) {
+            (
+                PlaybackSnapshot {
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album.unwrap_or_default(),
+                    source_identity: source_identity.clone(),
+                    track_number: track.track_number,
+                    duration: track
+                        .length_micros
+                        .map(|micros| Duration::from_micros(micros as u64)),
+                    is_playing,
+                },
+                false,
+            )
+        } else {
+            (
+                PlaybackSnapshot {
+                    title: String::new(),
+                    artist: String::new(),
+                    album: String::new(),
+                    source_identity: source_identity.clone(),
+                    track_number: None,
+                    duration: None,
+                    is_playing: false,
+                },
+                true,
+            )
+        }
+    } else {
+        (
+            PlaybackSnapshot {
+                title: propmap_first_string(
+                    &metadata,
+                    &["xesam:title", "itemname", "title", "minm"],
+                )
+                .unwrap_or_default(),
+                artist: propmap_first_string(&metadata, &["xesam:artist", "artist", "asar"])
+                    .unwrap_or_default(),
+                album: propmap_first_string(&metadata, &["xesam:album", "album", "asal"])
+                    .unwrap_or_default(),
+                source_identity: source_identity.clone(),
+                track_number: arg::prop_cast::<i64>(&metadata, "xesam:trackNumber").copied(),
+                duration: propmap_duration(
+                    &metadata,
+                    &[
+                        ("mpris:length", DurationUnit::Micros),
+                        ("songtime", DurationUnit::Millis),
+                        ("astm", DurationUnit::Millis),
+                        ("duration", DurationUnit::Millis),
+                    ],
+                ),
+                is_playing,
+            },
+            false,
+        )
+    };
+
+    Ok((snapshot, source_identity, filtered_out))
 }
 
 fn apply_playback_snapshot(
@@ -1105,6 +1277,8 @@ fn snapshot_from_player_state(st: &PlayerState) -> PlaybackSnapshot {
         title: st.current.title.clone(),
         artist: st.current.artist.clone(),
         album: st.current.album.clone(),
+        source_identity: st.current_source_identity.clone(),
+        track_number: None,
         duration: st.current_duration,
         is_playing: st.is_playing,
     }
@@ -1142,6 +1316,66 @@ fn propmap_duration(map: &PropMap, keys: &[(&str, DurationUnit)]) -> Option<Dura
     })
 }
 
+fn sanitize_metadata_debug_value(value: String) -> Option<String> {
+    let no_nulls = value.replace('\0', "");
+    let sanitized = no_nulls.trim();
+    (!sanitized.is_empty()).then(|| sanitized.to_string())
+}
+
+fn merge_source_identity(target: &mut SourceIdentity, incoming: &SourceIdentity) {
+    if let Some(source_name) = incoming.source_name.as_ref() {
+        target.source_name = Some(source_name.clone());
+    }
+    if let Some(source_user_agent) = incoming.source_user_agent.as_ref() {
+        target.source_user_agent = Some(source_user_agent.clone());
+    }
+}
+
+fn extract_source_identity(
+    map: &PropMap,
+    source_name_keys: &[&str],
+    source_user_agent_keys: &[&str],
+) -> SourceIdentity {
+    SourceIdentity {
+        source_name: propmap_first_string(map, source_name_keys).and_then(sanitize_metadata_debug_value),
+        source_user_agent: propmap_first_string(map, source_user_agent_keys)
+            .and_then(sanitize_metadata_debug_value),
+    }
+}
+
+fn extract_apple_music_track(metadata: &PropMap) -> Option<AppleMusicTrackMetadata> {
+    let has_track_id = arg::prop_cast::<DbusPath<'static>>(metadata, "mpris:trackid").is_some();
+    if !has_track_id {
+        return None;
+    }
+
+    let artist = arg::prop_cast::<Vec<String>>(metadata, "xesam:artist")?
+        .iter()
+        .find(|artist| !artist.trim().is_empty())?
+        .trim()
+        .to_string();
+
+    let title = arg::prop_cast::<String>(metadata, "xesam:title")
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())?;
+
+    let album = arg::prop_cast::<String>(metadata, "xesam:album")
+        .map(|album| album.trim().to_string())
+        .filter(|album| !album.is_empty());
+    let track_number = arg::prop_cast::<i64>(metadata, "xesam:trackNumber").copied();
+    let length_micros = arg::prop_cast::<i64>(metadata, "mpris:length")
+        .copied()
+        .filter(|length| *length > 0);
+
+    Some(AppleMusicTrackMetadata {
+        title,
+        artist,
+        album,
+        track_number,
+        length_micros,
+    })
+}
+
 fn refarg_to_string(arg: &dyn RefArg) -> Option<String> {
     if let Some(text) = arg.as_str() {
         return Some(text.to_string());
@@ -1170,6 +1404,7 @@ fn apply_direct_playback_snapshot(snapshot: &PlaybackSnapshot, st: &mut PlayerSt
 
         if next_track != st.current {
             st.current = next_track;
+            st.current_source_identity = snapshot.source_identity.clone();
             st.current_duration = snapshot.duration;
             st.played_duration = Duration::ZERO;
             st.track_started_unix = Some(current_unix_timestamp());
@@ -1184,6 +1419,7 @@ fn apply_direct_playback_snapshot(snapshot: &PlaybackSnapshot, st: &mut PlayerSt
         }
     }
 
+    merge_source_identity(&mut st.current_source_identity, &snapshot.source_identity);
     if snapshot.duration.is_some() {
         st.current_duration = snapshot.duration;
     }
@@ -1405,11 +1641,13 @@ fn apply_metadata_item(item: &MetadataItem, st: &mut PlayerState) -> bool {
         ("core", "astm") => st.pending_duration = decode_duration_ms(&item.decoded_bytes),
         ("ssnc", "mdst") => {
             st.pending = TrackInfo::default();
+            st.pending_source_identity = SourceIdentity::default();
             st.pending_duration = None;
         }
         ("ssnc", "mden") => {
             if !st.pending.title.is_empty() && st.pending != st.current {
                 st.current = st.pending.clone();
+                st.current_source_identity = st.pending_source_identity.clone();
                 st.current_duration = st.pending_duration;
                 st.segment_started_at = Some(Instant::now());
                 st.played_duration = Duration::ZERO;
@@ -1418,6 +1656,16 @@ fn apply_metadata_item(item: &MetadataItem, st: &mut PlayerState) -> bool {
                 st.is_playing = true;
                 return true;
             }
+        }
+        ("ssnc", "snam") => {
+            let source_name = sanitize_metadata_debug_value(item.decoded_text.clone());
+            st.pending_source_identity.source_name = source_name.clone();
+            st.current_source_identity.source_name = source_name;
+        }
+        ("ssnc", "snua") => {
+            let source_user_agent = sanitize_metadata_debug_value(item.decoded_text.clone());
+            st.pending_source_identity.source_user_agent = source_user_agent.clone();
+            st.current_source_identity.source_user_agent = source_user_agent;
         }
         ("ssnc", "pend") | ("ssnc", "pfls") => {
             set_playing_state(st, false);
@@ -1822,14 +2070,18 @@ async fn retry_queued_scrobbles(
 mod tests {
     use super::{
         MetadataItem, PendingScrobble, PlaybackSnapshot, PlayerState, QueuePolicy, Retry,
-        SourceArbiter, SourceEvent, SourceKind, TrackInfo, apply_direct_playback_snapshot,
-        apply_metadata_item, apply_playback_snapshot, apply_queue_retention, decode_duration_ms,
-        delete_queued_scrobbles, enqueue_scrobble, hex_to_fourcc,
+        SourceArbiter, SourceEvent, SourceIdentity, SourceKind, TrackInfo,
+        apply_direct_playback_snapshot, apply_metadata_item, apply_playback_snapshot,
+        apply_queue_retention, decode_duration_ms, delete_queued_scrobbles, enqueue_scrobble,
+        extract_apple_music_track, extract_source_identity, hex_to_fourcc,
         increment_retry_count_for_queued_scrobbles, init_queue, is_playing_status,
         is_retriable_scrobble_error, is_truthy_flag, maybe_ready_for_scrobble,
         move_queued_scrobbles_to_dead_letter, parse_xml_item, pop_queued_scrobbles,
-        queue_has_items, required_scrobble_play_time, send_now_playing, should_reauthenticate,
+        queue_has_items, required_scrobble_play_time, sanitize_metadata_debug_value,
+        send_now_playing, should_reauthenticate,
     };
+    use dbus::Path as DbusPath;
+    use dbus::arg::{PropMap, Variant};
     use rusqlite::params;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -1913,6 +2165,83 @@ mod tests {
         assert!(!is_truthy_flag("0"));
         assert!(!is_truthy_flag("false"));
         assert!(!is_truthy_flag("no"));
+    }
+
+    #[test]
+    fn sanitizes_source_identity_values_for_debug_logging() {
+        assert_eq!(
+            sanitize_metadata_debug_value(" Kitchen Speaker\0".to_string()),
+            Some("Kitchen Speaker".to_string())
+        );
+        assert_eq!(sanitize_metadata_debug_value(" \0 ".to_string()), None);
+    }
+
+    #[test]
+    fn extracts_source_identity_from_propmap_keys() {
+        let mut metadata = PropMap::new();
+        metadata.insert(
+            "snam".to_string(),
+            Variant(Box::new("Kitchen Speaker\0".to_string())),
+        );
+        metadata.insert(
+            "snua".to_string(),
+            Variant(Box::new("iTunes/12.12.10".to_string())),
+        );
+
+        assert_eq!(
+            extract_source_identity(&metadata, &["snam"], &["snua"]),
+            SourceIdentity {
+                source_name: Some("Kitchen Speaker".to_string()),
+                source_user_agent: Some("iTunes/12.12.10".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn apple_music_profile_filter_accepts_structured_metadata() {
+        let mut metadata = PropMap::new();
+        metadata.insert(
+            "mpris:trackid".to_string(),
+            Variant(Box::new(
+                DbusPath::new("/com/apple/music/track/42").expect("valid object path"),
+            )),
+        );
+        metadata.insert(
+            "xesam:artist".to_string(),
+            Variant(Box::new(vec!["Apple Artist".to_string()])),
+        );
+        metadata.insert(
+            "xesam:title".to_string(),
+            Variant(Box::new("Song".to_string())),
+        );
+        metadata.insert(
+            "xesam:album".to_string(),
+            Variant(Box::new("Album".to_string())),
+        );
+        metadata.insert("mpris:length".to_string(), Variant(Box::new(123_000_i64)));
+        metadata.insert("xesam:trackNumber".to_string(), Variant(Box::new(7_i64)));
+
+        let track = extract_apple_music_track(&metadata).expect("metadata should be accepted");
+        assert_eq!(track.title, "Song");
+        assert_eq!(track.artist, "Apple Artist");
+        assert_eq!(track.album.as_deref(), Some("Album"));
+        assert_eq!(track.length_micros, Some(123_000));
+        assert_eq!(track.track_number, Some(7));
+    }
+
+    #[test]
+    fn apple_music_profile_filter_rejects_metadata_without_track_id() {
+        let mut metadata = PropMap::new();
+        metadata.insert(
+            "xesam:artist".to_string(),
+            Variant(Box::new(vec!["Artist".to_string()])),
+        );
+        metadata.insert(
+            "xesam:title".to_string(),
+            Variant(Box::new("Song".to_string())),
+        );
+
+        assert!(extract_apple_music_track(&metadata).is_none());
     }
 
     #[test]
@@ -2141,6 +2470,8 @@ mod tests {
             title: "A".to_string(),
             artist: "Artist".to_string(),
             album: "Album".to_string(),
+            source_identity: SourceIdentity::default(),
+            track_number: None,
             duration: Some(Duration::from_secs(120)),
             is_playing: true,
         };
@@ -2148,6 +2479,8 @@ mod tests {
             title: "B".to_string(),
             artist: "Artist".to_string(),
             album: "Album".to_string(),
+            source_identity: SourceIdentity::default(),
+            track_number: None,
             duration: Some(Duration::from_secs(90)),
             is_playing: true,
         };
@@ -2187,6 +2520,8 @@ mod tests {
             title: "Song".to_string(),
             artist: "Artist".to_string(),
             album: "Album".to_string(),
+            source_identity: SourceIdentity::default(),
+            track_number: None,
             duration: Some(Duration::from_secs(180)),
             is_playing: true,
         };
@@ -2324,6 +2659,49 @@ mod tests {
     }
 
     #[test]
+    fn source_identity_metadata_is_interpreted_without_mutating_track_state() {
+        let mut state = PlayerState::default();
+        state.current.title = "Song".to_string();
+        state.current.artist = "Artist".to_string();
+        state.current.album = "Album".to_string();
+        state.current_duration = Some(Duration::from_secs(90));
+        state.is_playing = true;
+        state.track_started_unix = Some(1_700_000_000);
+        state.scrobbled = true;
+
+        let source_name_item = MetadataItem {
+            item_type: "ssnc".to_string(),
+            item_code: "snam".to_string(),
+            decoded_text: "Kitchen Speaker\0".to_string(),
+            decoded_bytes: b"Kitchen Speaker\0".to_vec(),
+        };
+        let source_user_agent_item = MetadataItem {
+            item_type: "ssnc".to_string(),
+            item_code: "snua".to_string(),
+            decoded_text: "iTunes/12.12.10".to_string(),
+            decoded_bytes: b"iTunes/12.12.10".to_vec(),
+        };
+
+        assert!(!apply_metadata_item(&source_name_item, &mut state));
+        assert!(!apply_metadata_item(&source_user_agent_item, &mut state));
+        assert_eq!(state.current.title, "Song");
+        assert_eq!(state.current.artist, "Artist");
+        assert_eq!(state.current.album, "Album");
+        assert_eq!(state.current_duration, Some(Duration::from_secs(90)));
+        assert!(state.is_playing);
+        assert_eq!(state.track_started_unix, Some(1_700_000_000));
+        assert!(state.scrobbled);
+        assert_eq!(
+            state.current_source_identity,
+            SourceIdentity {
+                source_name: Some("Kitchen Speaker".to_string()),
+                source_user_agent: Some("iTunes/12.12.10".to_string()),
+            }
+        );
+        assert_eq!(state.pending_source_identity, state.current_source_identity);
+    }
+
+    #[test]
     fn retry_queue_helpers_increment_and_delete_rows() {
         let mut conn =
             init_queue(":memory:", queue_policy_for_tests()).expect("queue init should work");
@@ -2373,6 +2751,8 @@ mod tests {
             title: "Song".to_string(),
             artist: "Artist".to_string(),
             album: "Album".to_string(),
+            source_identity: SourceIdentity::default(),
+            track_number: None,
             duration: Some(Duration::from_secs(300)),
             is_playing: true,
         };
@@ -2380,6 +2760,39 @@ mod tests {
         assert!(!state.scrobbled);
         assert_eq!(state.current.title, "Song");
         assert_eq!(state.current_duration, Some(Duration::from_secs(300)));
+        assert_eq!(state.current_source_identity, SourceIdentity::default());
+    }
+
+    #[test]
+    fn direct_snapshot_updates_source_identity_for_current_track() {
+        let mut state = PlayerState::default();
+        state.current = TrackInfo {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+        };
+
+        let snapshot = PlaybackSnapshot {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            source_identity: SourceIdentity {
+                source_name: Some("Kitchen Speaker".to_string()),
+                source_user_agent: Some("iTunes/12.12.10".to_string()),
+            },
+            track_number: None,
+            duration: None,
+            is_playing: true,
+        };
+
+        assert!(!apply_direct_playback_snapshot(&snapshot, &mut state));
+        assert_eq!(
+            state.current_source_identity,
+            SourceIdentity {
+                source_name: Some("Kitchen Speaker".to_string()),
+                source_user_agent: Some("iTunes/12.12.10".to_string()),
+            }
+        );
     }
 
     #[test]

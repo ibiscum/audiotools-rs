@@ -75,7 +75,7 @@ flowchart LR
 ## 1. AirPlay source (standalone `shairport-sync` with fixed metadata)
 
 Use standalone `shairport-sync` to get a stable DBus/metadata interface for
-`lastfm-scrobbler`, and write AirPlay audio into a dedicated FIFO for
+`scrobbler`, and write AirPlay audio into a dedicated FIFO for
 Snapserver.
 
 In [/etc/shairport-sync.conf](/etc/shairport-sync.conf), set:
@@ -139,24 +139,94 @@ source = pipe:///tmp/snapfifo-airplay?name=AirPlay&mode=read&sampleformat=44100:
 
 ## 4. Snapclient on same machine (ALSA output with hardware mixer)
 
-In [/etc/default/snapclient](/etc/default/snapclient), keep/use:
+In [/etc/default/snapclient](/etc/default/snapclient), use URL-style server
+configuration (recommended over deprecated `--host`/`--port`):
 
 ```bash
-SNAPCLIENT_OPTS="--host 127.0.0.1 --player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital"
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://<SNAPSERVER_HOST>:1780"
 ```
-
 Why: `--mixer hardware:Digital` lets Snapclient control the HiFiBerry hardware
 volume from Snapcast.
+
+
+If you use TLS for Snapserver HTTP/WebSocket control, use `wss://` and a CA
+certificate:
+
+```bash
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital --server-cert /path/to/ca.crt wss://<SNAPSERVER_HOST>:1780"
+```
+
+### 4.1 Private CA workflow for local-network WSS (server cert not self-signed)
+
+If you want a certificate chain where the Snapserver certificate is signed by
+your own CA (instead of using a directly self-signed server certificate), you
+can create a private CA and issue a server certificate with OpenSSL.
+
+1) Create a private CA (one-time):
+
+```bash
+mkdir -p ~/snapcast-pki && cd ~/snapcast-pki
+openssl genrsa -out ca.key 4096
+openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 \
+  -out ca.crt -subj "/CN=Snapcast Local CA"
+```
+
+2) Create a Snapserver key + CSR:
+
+```bash
+openssl genrsa -out snapserver.key 2048
+openssl req -new -key snapserver.key -out snapserver.csr \
+  -subj "/CN=<SNAPSERVER_HOST>"
+```
+
+3) Add SAN entries (replace hostnames/IPs):
+
+```bash
+cat > snapserver.ext <<'EOF'
+authorityKeyIdentifier=keyid,issuer
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=@alt_names
+
+[alt_names]
+DNS.1=<SNAPSERVER_HOST>
+IP.1=<SNAPSERVER_IP>
+EOF
+```
+
+4) Sign the server certificate with your CA:
+
+```bash
+openssl x509 -req -in snapserver.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out snapserver.crt -days 825 -sha256 -extfile snapserver.ext
+```
+
+5) Deploy:
+- On Snapserver host: use `snapserver.crt` + `snapserver.key` for TLS.
+- On each Snapclient host: copy `ca.crt` and reference it via
+  `--server-cert /path/to/ca.crt` (as shown above).
+
+6) Restart after deploying certs/config:
+
+```bash
+sudo -A systemctl restart snapserver
+sudo -A systemctl restart snapclient
+```
+
+Notes:
+- Keep `ca.key` offline and private.
+- Re-issue the server cert whenever SAN hostnames/IPs change.
 
 ## 5. Optional: Snapclient on 2nd machine (ALSA + hardware mixer)
 
 On the second machine, point Snapclient to the first machine's Snapserver and
 use that machine's local ALSA DAC (`hw:0,0` in the diagram).
 
-In `/etc/default/snapclient` on the second machine, use:
+In `/etc/default/snapclient` on the second machine, use (or secure websockets, see section abaove):
 
 ```bash
-SNAPCLIENT_OPTS="--host <SNAPSERVER_IP> --player alsa --soundcard hw:0,0 --mixer hardware:Digital"
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://<SNAPSERVER_HOST>:1780"
 ```
 
 Enable/start Snapclient on the second machine:
@@ -184,6 +254,61 @@ and replace `hardware:Digital` with the correct control name.
 
 Each Snapclient can play one Snapserver stream at a time (for example `MPD` or
 `AirPlay`). Select the stream from Snapcast control UI/CLI.
+
+### UI: set stream and zone combinations (Snapweb)
+
+Open `http://<SNAPSERVER_IP>:1780` in a browser.
+
+- To play on `1st machine only`:
+  - Keep Snapclient 1 in its own group.
+  - Select stream `MPD` or `AirPlay` for that group.
+- To play on `2nd machine only`:
+  - Keep Snapclient 2 in its own group.
+  - Select stream `MPD` or `AirPlay` for that group.
+- To play on `1st + 2nd` together:
+  - Merge both clients into one group.
+  - Select one stream for the merged group (both clients follow that stream).
+
+In Snapweb, grouping is done by moving clients between groups; stream selection
+is per group (not per individual client once grouped).
+
+### CLI: JSON-RPC examples
+
+List current streams, groups, and client IDs:
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":1,"jsonrpc":"2.0","method":"Server.GetStatus"}'
+```
+
+Set a group's stream to `MPD`:
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":2,"jsonrpc":"2.0","method":"Group.SetStream","params":{"id":"<group-id>","stream_id":"<mpd-stream-id>"}}'
+```
+
+Set a group's stream to `AirPlay`:
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":3,"jsonrpc":"2.0","method":"Group.SetStream","params":{"id":"<group-id>","stream_id":"<airplay-stream-id>"}}'
+```
+
+Put clients into a specific group (example: make a shared `1st + 2nd` zone):
+
+```bash
+curl -s http://127.0.0.1:1780/jsonrpc \
+  -H 'Content-Type: application/json' \
+  -d '{"id":4,"jsonrpc":"2.0","method":"Group.SetClients","params":{"id":"<group-id>","clients":["<client1-id>","<client2-id>"]}}'
+```
+
+To keep independent zones, keep different client lists per group (for example
+one group with only `<client1-id>` and another with only `<client2-id>`), then
+set each group stream with `Group.SetStream`.
 
 ## 6a. User-selected zone combinations + automatic source selection
 
@@ -423,7 +548,7 @@ journalctl -u stream-arbiter -u volume-arbiter -n 120 --no-pager
 ## Notes and limits
 
 - With standalone `shairport-sync` + pipe input, AirPlay metadata/DBus is
-  stable for `lastfm-scrobbler` while Snapserver still serves AirPlay audio as
+  stable for `scrobbler` while Snapserver still serves AirPlay audio as
   stream `AirPlay`.
 - MPD can still use ALSA hardware mixer for its local ALSA output.
 - First-machine Snapclient and MPD now both control the same hardware mixer
