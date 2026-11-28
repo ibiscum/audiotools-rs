@@ -156,6 +156,8 @@ report the same track.
    - `core/asar` (artist)
    - `core/asal` (album)
    - `ssnc/mdst` and `ssnc/mden` (metadata block boundaries)
+   - `ssnc/snam` and `ssnc/snua` are interpreted for debug logging (source
+     name and source user-agent)
 
 ### Using native DBus input
 
@@ -886,6 +888,8 @@ stateDiagram-v2
   format only).
 - Uses the `core` DMAP fields `minm` (title), `asar` (artist), and `asal`
   (album). The `ssnc` events `mdst` and `mden` delimit metadata blocks.
+- Interprets `ssnc/snam` and `ssnc/snua` for debugging and logs their decoded
+  values at debug level.
 - Sends a “Now Playing” update when a new track is recognized. The `pend` and
   `pfls` events mark playback stopped or paused; `prsm` and `pbeg` mark it
   resumed or started.

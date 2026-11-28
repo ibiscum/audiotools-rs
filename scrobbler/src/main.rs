@@ -1419,6 +1419,31 @@ fn apply_metadata_item(item: &MetadataItem, st: &mut PlayerState) -> bool {
                 return true;
             }
         }
+        ("ssnc", "snam") => {
+            let source_name = item.decoded_text.trim_end_matches('\0');
+            if source_name.is_empty() {
+                debug!(
+                    "Shairport source name (ssnc/snam) is empty ({} bytes).",
+                    item.decoded_bytes.len()
+                );
+            } else {
+                debug!("Shairport source name (ssnc/snam): {}", source_name);
+            }
+        }
+        ("ssnc", "snua") => {
+            let source_user_agent = item.decoded_text.trim_end_matches('\0');
+            if source_user_agent.is_empty() {
+                debug!(
+                    "Shairport source user-agent (ssnc/snua) is empty ({} bytes).",
+                    item.decoded_bytes.len()
+                );
+            } else {
+                debug!(
+                    "Shairport source user-agent (ssnc/snua): {}",
+                    source_user_agent
+                );
+            }
+        }
         ("ssnc", "pend") | ("ssnc", "pfls") => {
             set_playing_state(st, false);
         }
@@ -2321,6 +2346,41 @@ mod tests {
         assert!(state.is_playing);
         assert!(state.segment_started_at.is_some());
         assert!(state.played_duration >= played_after_pause);
+    }
+
+    #[test]
+    fn source_identity_metadata_is_interpreted_without_mutating_track_state() {
+        let mut state = PlayerState::default();
+        state.current.title = "Song".to_string();
+        state.current.artist = "Artist".to_string();
+        state.current.album = "Album".to_string();
+        state.current_duration = Some(Duration::from_secs(90));
+        state.is_playing = true;
+        state.track_started_unix = Some(1_700_000_000);
+        state.scrobbled = true;
+
+        let source_name_item = MetadataItem {
+            item_type: "ssnc".to_string(),
+            item_code: "snam".to_string(),
+            decoded_text: "Kitchen Speaker\0".to_string(),
+            decoded_bytes: b"Kitchen Speaker\0".to_vec(),
+        };
+        let source_user_agent_item = MetadataItem {
+            item_type: "ssnc".to_string(),
+            item_code: "snua".to_string(),
+            decoded_text: "iTunes/12.12.10".to_string(),
+            decoded_bytes: b"iTunes/12.12.10".to_vec(),
+        };
+
+        assert!(!apply_metadata_item(&source_name_item, &mut state));
+        assert!(!apply_metadata_item(&source_user_agent_item, &mut state));
+        assert_eq!(state.current.title, "Song");
+        assert_eq!(state.current.artist, "Artist");
+        assert_eq!(state.current.album, "Album");
+        assert_eq!(state.current_duration, Some(Duration::from_secs(90)));
+        assert!(state.is_playing);
+        assert_eq!(state.track_started_unix, Some(1_700_000_000));
+        assert!(state.scrobbled);
     }
 
     #[test]
