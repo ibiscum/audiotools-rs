@@ -1,13 +1,15 @@
 # scrobbler
 
-This workspace application reads playback metadata from Shairport Sync and/or
+This application reads playback metadata from Shairport Sync and/or
 MPD, sends Last.fm “Now Playing” updates, and attempts to scrobble recognized
 tracks.
 
 ## Requirements
 
-- Shairport Sync with at least one metadata interface enabled (`pipe`, native
-  DBus, or MPRIS).
+- A playback source for the selected backend:
+  - Shairport Sync with at least one metadata interface enabled (`pipe`,
+    native DBus, or MPRIS), and/or
+  - MPD with MPRIS exposure (for MPD-only `mpris` setups, or `auto` mode).
 - A Last.fm account and API key/shared secret.
 - The Last.fm account username and password used for password authentication.
 - Select an input mode via `LASTFM_INPUT_BACKEND` (`pipe`, `dbus`, `mpris`, or
@@ -36,6 +38,40 @@ track metadata (`title`, `artist`, `album`).
 At `info` level, successful Last.fm responses are also logged as accepted
 (`Last.fm accepted ...`), including normalized response metadata and scrobble
 timestamp.
+
+### Enable debug logging
+
+To enable debug logs for the `systemd --user` service:
+
+1. Create/edit an override:
+
+   ```bash
+   systemctl --user edit scrobbler
+   ```
+
+2. Add:
+
+   ```ini
+   [Service]
+   Environment="RUST_LOG=debug"
+   ```
+
+3. Reload and restart:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user restart scrobbler
+   ```
+
+4. Follow logs live:
+
+   ```bash
+   journalctl --user -u scrobbler -f --no-pager
+   ```
+
+At debug level, additional metadata diagnostics are logged.
+For native DBus and MPRIS backends, metadata snapshot updates are logged
+(status, artist, title, album, track number, duration).
 
 ### Input backend configuration
 
@@ -73,6 +109,12 @@ Configure environment variables for the selected backend:
     `pipe`)
   - MPD endpoint: `MPD_HOST` (default `127.0.0.1`), `MPD_PORT` (default
     `6600`), optional `MPD_PASSWORD`
+- Optional metadata profile filter (DBus/MPRIS paths):
+  - `LASTFM_APPLE_MUSIC_PROFILE_ONLY` (`1/true/yes/on`) enables Apple Music
+    profile filtering and drops snapshots that do not contain:
+    - `mpris:trackid` as ObjectPath
+    - non-empty `xesam:artist`
+    - non-empty `xesam:title`
 
 Note: the `pipe` backend currently supports Shairport Sync metadata format
 only (XML/DMAP items from Shairport's metadata pipe).
@@ -142,7 +184,7 @@ report the same track.
    instead:
 
    ```bash
-   journalctl -u scrobbler -f --no-pager
+   journalctl --user -u scrobbler -f --no-pager
    ```
 
 5. If you use a different pipe path, set it for this service:
@@ -156,8 +198,6 @@ report the same track.
    - `core/asar` (artist)
    - `core/asal` (album)
    - `ssnc/mdst` and `ssnc/mden` (metadata block boundaries)
-   - `ssnc/snam` and `ssnc/snua` are interpreted for debug logging (source
-     name and source user-agent)
 
 ### Using native DBus input
 
@@ -649,6 +689,8 @@ Environment="MPD_PORT=6600"
 # Environment="MPRIS_BUS=session"
 # Environment="MPRIS_SERVICE=org.mpris.MediaPlayer2.ShairportSync"
 # Environment="MPRIS_PATH=/org/mpris/MediaPlayer2"
+# Optional: strict Apple Music profile filtering on DBus/MPRIS snapshots.
+# Environment="LASTFM_APPLE_MUSIC_PROFILE_ONLY=1"
 # For production, prefer encrypted credentials (section below).
 Environment="LASTFM_API_KEY=your_api_key"
 Environment="LASTFM_API_SECRET=your_api_secret"
@@ -882,14 +924,22 @@ stateDiagram-v2
 
 ## Behavior
 
-- Reads metadata from exactly one selected backend: `pipe`, `dbus`, or
-  `mpris`.
+- Reads metadata according to `LASTFM_INPUT_BACKEND`:
+  - `pipe`, `dbus`, or `mpris`: exactly one selected backend
+  - `auto`: MPD plus one selected Shairport backend with source arbitration
 - In `pipe` mode, decodes Shairport XML/Base64 metadata items (Shairport Sync
   format only).
 - Uses the `core` DMAP fields `minm` (title), `asar` (artist), and `asal`
   (album). The `ssnc` events `mdst` and `mden` delimit metadata blocks.
-- Interprets `ssnc/snam` and `ssnc/snua` for debugging and logs their decoded
-  values at debug level.
+- Logs backend metadata snapshots (status/title/artist/album/track-number/
+  duration) at debug level for native DBus and MPRIS paths.
+- Tracks source identity (`snam` source name, `snua` source user-agent) as part
+  of the current track state so later per-track filtering logic can use it.
+- Optional Apple Music profile filtering can be enabled for DBus/MPRIS metadata
+  (`LASTFM_APPLE_MUSIC_PROFILE_ONLY=1`) to keep only snapshots with
+  `mpris:trackid`, `xesam:artist`, and `xesam:title`.
+- When Apple Music profile filtering is enabled, filtered-out DBus/MPRIS
+  snapshots are logged on state transitions (skip/resume), not every poll.
 - Sends a “Now Playing” update when a new track is recognized. The `pend` and
   `pfls` events mark playback stopped or paused; `prsm` and `pbeg` mark it
   resumed or started.

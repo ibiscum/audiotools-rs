@@ -27,6 +27,12 @@
   - runs dedicated workers for MPD (idle events) and Shairport backends
   - selects one active source at a time and switches on activity changes
   - avoids duplicate now-playing updates when sources report the same track
+- Added optional Apple Music metadata profile filtering for DBus/MPRIS
+  snapshots via `LASTFM_APPLE_MUSIC_PROFILE_ONLY=1`.
+- Replaced `snam`/`snua` debug field logs with backend metadata snapshot logs
+  on DBus/MPRIS paths, including track number when available.
+- Reduced Apple Music profile-filter skip log spam on DBus/MPRIS workers by
+  logging skip/resume transitions instead of every poll cycle.
 
 ### Documentation
 
