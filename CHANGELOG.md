@@ -2,8 +2,11 @@
 
 ## Unreleased
 
-### lastfm-scrobbler
+### scrobbler
 
+- Renamed the workspace package and executable from `lastfm-scrobbler` to
+  `scrobbler`; update Cargo commands and any service unit names/`ExecStart`
+  paths when upgrading.
 - Fixed MPD idle-session socket handling to avoid periodic reconnect churn from
   `WouldBlock`/`os error 11` when no player events are emitted.
 - Switched scrobble delivery to direct-send-first behavior: tracks are sent to
@@ -27,9 +30,9 @@
 
 ### Documentation
 
-- Expanded [lastfm-scrobbler docs](/home/ulf/data/audiotools-rs/docs/lastfm-scrobbler.md) with
+- Expanded [scrobbler docs](/home/ulf/data/audiotools-rs/docs/scrobbler.md) with
   runtime flow details and Mermaid sequence/state diagrams.
 - Documented queue hardening settings and defaults.
 - Added headless `systemd --user` deployment guidance for MPD, mpdris2,
-  lastfm-scrobbler, shairport-sync, snapserver, and snapclient, including
+  scrobbler, shairport-sync, snapserver, and snapclient, including
   lingering and package-update persistence notes.

@@ -5,7 +5,7 @@
 - [Install](#install)
 - [maintain-album-art](#maintain-album-art)
 - [scale-cover](#scale-cover)
-- [lastfm-scrobbler](#lastfm-scrobbler)
+- [scrobbler](#scrobbler)
 - [stream-arbiter](#stream-arbiter)
 - [volume-arbiter](#volume-arbiter)
 
@@ -16,7 +16,7 @@ From the workspace root, install each application by path:
 ```bash
 cargo install --path maintain-album-art
 cargo install --path scale-cover
-cargo install --path lastfm-scrobbler
+cargo install --path scrobbler
 cargo install --path stream-arbiter
 cargo install --path volume-arbiter
 ```
@@ -49,9 +49,9 @@ Quick run (from a directory containing `folder.jpg`):
 cargo run -p scale-cover
 ```
 
-## lastfm-scrobbler
+## scrobbler
 
-See [docs/lastfm-scrobbler.md](docs/lastfm-scrobbler.md) for setup and service instructions.
+See [docs/scrobbler.md](docs/scrobbler.md) for setup and service instructions.
 
 ## stream-arbiter
 

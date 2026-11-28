@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "maintain-album-art",
     "scale-cover",
-    "lastfm-scrobbler",
+    "scrobbler",
     "stream-arbiter",
     "volume-arbiter",
 ]

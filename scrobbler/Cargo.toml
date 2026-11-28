@@ -1,10 +1,10 @@
 [package]
-name = "lastfm-scrobbler"
+name = "scrobbler"
 version = "0.1.0"
 edition = "2024"
 
 [[bin]]
-name = "lastfm-scrobbler"
+name = "scrobbler"
 path = "src/main.rs"
 
 [dependencies]

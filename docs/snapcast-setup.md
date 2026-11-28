@@ -75,7 +75,7 @@ flowchart LR
 ## 1. AirPlay source (standalone `shairport-sync` with fixed metadata)
 
 Use standalone `shairport-sync` to get a stable DBus/metadata interface for
-`lastfm-scrobbler`, and write AirPlay audio into a dedicated FIFO for
+`scrobbler`, and write AirPlay audio into a dedicated FIFO for
 Snapserver.
 
 In [/etc/shairport-sync.conf](/etc/shairport-sync.conf), set:
@@ -143,8 +143,11 @@ In [/etc/default/snapclient](/etc/default/snapclient), use URL-style server
 configuration (recommended over deprecated `--host`/`--port`):
 
 ```bash
-SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://127.0.0.1:1780"
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://<SNAPSERVER_HOST>:1780"
 ```
+Why: `--mixer hardware:Digital` lets Snapclient control the HiFiBerry hardware
+volume from Snapcast.
+
 
 If you use TLS for Snapserver HTTP/WebSocket control, use `wss://` and a CA
 certificate:
@@ -153,18 +156,77 @@ certificate:
 SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital --server-cert /path/to/ca.crt wss://<SNAPSERVER_HOST>:1780"
 ```
 
-Why: `--mixer hardware:Digital` lets Snapclient control the HiFiBerry hardware
-volume from Snapcast.
+### 4.1 Private CA workflow for local-network WSS (server cert not self-signed)
+
+If you want a certificate chain where the Snapserver certificate is signed by
+your own CA (instead of using a directly self-signed server certificate), you
+can create a private CA and issue a server certificate with OpenSSL.
+
+1) Create a private CA (one-time):
+
+```bash
+mkdir -p ~/snapcast-pki && cd ~/snapcast-pki
+openssl genrsa -out ca.key 4096
+openssl req -x509 -new -nodes -key ca.key -sha256 -days 3650 \
+  -out ca.crt -subj "/CN=Snapcast Local CA"
+```
+
+2) Create a Snapserver key + CSR:
+
+```bash
+openssl genrsa -out snapserver.key 2048
+openssl req -new -key snapserver.key -out snapserver.csr \
+  -subj "/CN=<SNAPSERVER_HOST>"
+```
+
+3) Add SAN entries (replace hostnames/IPs):
+
+```bash
+cat > snapserver.ext <<'EOF'
+authorityKeyIdentifier=keyid,issuer
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=@alt_names
+
+[alt_names]
+DNS.1=<SNAPSERVER_HOST>
+IP.1=<SNAPSERVER_IP>
+EOF
+```
+
+4) Sign the server certificate with your CA:
+
+```bash
+openssl x509 -req -in snapserver.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out snapserver.crt -days 825 -sha256 -extfile snapserver.ext
+```
+
+5) Deploy:
+- On Snapserver host: use `snapserver.crt` + `snapserver.key` for TLS.
+- On each Snapclient host: copy `ca.crt` and reference it via
+  `--server-cert /path/to/ca.crt` (as shown above).
+
+6) Restart after deploying certs/config:
+
+```bash
+sudo -A systemctl restart snapserver
+sudo -A systemctl restart snapclient
+```
+
+Notes:
+- Keep `ca.key` offline and private.
+- Re-issue the server cert whenever SAN hostnames/IPs change.
 
 ## 5. Optional: Snapclient on 2nd machine (ALSA + hardware mixer)
 
 On the second machine, point Snapclient to the first machine's Snapserver and
 use that machine's local ALSA DAC (`hw:0,0` in the diagram).
 
-In `/etc/default/snapclient` on the second machine, use:
+In `/etc/default/snapclient` on the second machine, use (or secure websockets, see section abaove):
 
 ```bash
-SNAPCLIENT_OPTS="--host <SNAPSERVER_IP> --player alsa --soundcard hw:0,0 --mixer hardware:Digital"
+SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://<SNAPSERVER_HOST>:1780"
 ```
 
 Enable/start Snapclient on the second machine:
@@ -486,7 +548,7 @@ journalctl -u stream-arbiter -u volume-arbiter -n 120 --no-pager
 ## Notes and limits
 
 - With standalone `shairport-sync` + pipe input, AirPlay metadata/DBus is
-  stable for `lastfm-scrobbler` while Snapserver still serves AirPlay audio as
+  stable for `scrobbler` while Snapserver still serves AirPlay audio as
   stream `AirPlay`.
 - MPD can still use ALSA hardware mixer for its local ALSA output.
 - First-machine Snapclient and MPD now both control the same hardware mixer
