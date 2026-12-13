@@ -62,7 +62,7 @@ Update the relevant documentation when changing:
 ## Test Strategy
 
 - Test public behavior, not private implementation details.
-- Add regression tests for confirmed bugs.
+- Add regression tests for confirmed bugs and gaps, e.g. edge cases.
 - Include expected failure cases.
 - Include authorization and validation cases when relevant.
 - Use deterministic fixtures.
