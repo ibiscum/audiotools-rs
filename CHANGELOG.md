@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.1 - 2026-12-14
+
 ### Documentation
 
 - Added a repository overview and application summary table to `README.md`.
