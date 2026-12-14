@@ -3,6 +3,9 @@
 This workspace keeps versions per application in each app-local
 `Cargo.toml` file.
 
+Repository-level versioning (workspace/repo snapshots) is documented separately
+in `docs/versioning-repository.md`.
+
 To keep changelogs versioned per app automatically, use:
 
 - per-app git tags: `<app>-v<semver>`

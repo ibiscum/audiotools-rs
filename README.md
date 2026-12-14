@@ -18,7 +18,7 @@ MPD, Shairport Sync/AirPlay, and Snapcast.
 
 - [Applications](#applications)
 - [Install](#install)
-- [Per-app versioning and changelogs](#per-app-versioning-and-changelogs)
+- [Versioning](#versioning)
 - [maintain-album-art](#maintain-album-art)
 - [scale-cover](#scale-cover)
 - [scrobbler](#scrobbler)
@@ -37,10 +37,12 @@ cargo install --path stream-arbiter
 cargo install --path volume-arbiter
 ```
 
-## Per-app versioning and changelogs
+## Versioning
 
-For automated app-local changelogs and tag-based version sections, see
-[docs/versioning-per-app.md](docs/versioning-per-app.md).
+- Repository-level versioning policy:
+  [docs/versioning-repository.md](docs/versioning-repository.md)
+- Per-app versioning and changelog automation:
+  [docs/versioning-per-app.md](docs/versioning-per-app.md)
 
 ## maintain-album-art
 

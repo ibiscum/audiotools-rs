@@ -218,49 +218,132 @@ report the same track.
 
 3. Ensure Shairport Sync is built/configured with DBus interface support.
 
-### DBus playback metadata fields used by `scrobbler`
+### Native D-Bus integration (connection, metadata, lifecycle)
 
-`scrobbler` polls DBus properties once per second and maps them to its playback
-snapshot.
+This section covers native Shairport D-Bus: how `scrobbler` connects, which
+metadata it reads, and how the worker recovers or stops.
 
-#### MPRIS backend (`LASTFM_INPUT_BACKEND=mpris`)
+#### How it connects
 
-- Interface/property reads:
-  - `org.mpris.MediaPlayer2.Player.PlaybackStatus`
-  - `org.mpris.MediaPlayer2.Player.Metadata`
-- Metadata keys:
-  - title: `xesam:title` (fallback: `title`)
-  - artist: `xesam:artist` (fallback: `artist`)
-  - album: `xesam:album` (fallback: `album`)
-  - track number: `xesam:trackNumber` (optional)
-  - duration: `mpris:length` (microseconds), fallback `duration`
-    (milliseconds)
-  - source identity (debug/context): `snam` / `xesam:snam`, `snua` /
-    `xesam:snua`
+- One worker thread is started for native Shairport D-Bus when:
+  - `LASTFM_INPUT_BACKEND=dbus`, or
+  - `LASTFM_INPUT_BACKEND=auto` with
+    `LASTFM_AUTO_SHAIRPORT_BACKEND=dbus`
+- Bus selection:
+  - `system` or `session`
+  - native backend uses `SHAIRPORT_DBUS_BUS` (default: `system`)
+- Service/path selection:
+  - `SHAIRPORT_DBUS_SERVICE` (default: `org.gnome.ShairportSync`)
+  - `SHAIRPORT_DBUS_PATH` (default: `/org/gnome/ShairportSync`)
+- Polling model:
+  - worker reads properties once per second using `org.freedesktop.DBus.Properties.Get`
+    through the Rust `dbus` proxy API.
 
-#### Native Shairport DBus backend (`LASTFM_INPUT_BACKEND=dbus`)
+#### What it receives and processes
 
-- Interface/property reads:
+The worker maps each D-Bus snapshot to internal playback state.
+
+- Status property:
   - `org.gnome.ShairportSync.RemoteControl.PlayerState`
+- Metadata property:
   - `org.gnome.ShairportSync.RemoteControl.Metadata`
-- Metadata keys:
-  - title: `xesam:title`, `itemname`, `title`, `minm`
-  - artist: `xesam:artist`, `artist`, `asar`
-  - album: `xesam:album`, `album`, `asal`
-  - track number: `xesam:trackNumber` (optional)
-  - duration: `mpris:length` (microseconds), `songtime`/`astm`/`duration`
+
+Metadata field mapping:
+
+- title
+  - `xesam:title`, `itemname`, `title`, `minm`
+- artist
+  - `xesam:artist`, `artist`, `asar`
+- album
+  - `xesam:album`, `album`, `asal`
+- track number (optional): `xesam:trackNumber`
+- duration
+  - `mpris:length` (microseconds), then `songtime`/`astm`/`duration`
     (milliseconds)
-  - source identity (debug/context): `snam`, `snua`
+- source identity for diagnostics and source tracking:
+  - `snam`, `snua`
 
-#### Apple Music profile filter (`LASTFM_APPLE_MUSIC_PROFILE_ONLY=1`)
+#### Optional strict metadata filtering
 
-When enabled for DBus/MPRIS input, snapshots are accepted only if metadata
-contains:
+If `LASTFM_APPLE_MUSIC_PROFILE_ONLY=1` is set, native D-Bus snapshots are only
+accepted when all of the following are present:
+
 - `mpris:trackid` as ObjectPath
 - non-empty `xesam:artist`
 - non-empty `xesam:title`
 
-If these fields are missing, the snapshot is filtered out for that poll cycle.
+Snapshots not matching this profile are dropped for that poll cycle.
+
+#### Restart and graceful shutdown behavior
+
+- Runtime read errors do not stop the process:
+  - worker logs `DBus read error`
+  - waits one second
+  - retries on the next poll cycle
+- If D-Bus connection setup fails at startup (invalid bus name, bus not
+  available), startup fails fast and the process exits.
+- No custom signal/drain protocol is implemented in-app; shutdown is managed by
+  the service manager. With the provided user unit (`Restart=always`), service
+  restarts are handled by `systemd`.
+
+#### Requirements for correct operation
+
+- Backend must be selected correctly (`dbus` or `auto` with
+  `LASTFM_AUTO_SHAIRPORT_BACKEND=dbus`).
+- The chosen D-Bus service and object path must exist on the selected bus.
+- Shairport/bridge must publish metadata keys needed for track detection
+  (artist + title at minimum).
+- For user services, prefer `session` bus if your media services are running as
+  user units.
+- Verify availability before starting `scrobbler`:
+
+  ```bash
+  busctl --user list | grep -E 'Shairport'
+  busctl --user introspect org.gnome.ShairportSync /org/gnome/ShairportSync
+  ```
+
+  Use `busctl --system ...` instead when running on the system bus.
+
+#### Native D-Bus worker sequence
+
+```mermaid
+sequenceDiagram
+    participant Worker as Native DBus worker
+    participant DBus as Shairport DBus service
+    participant Arbiter as Source arbiter loop
+    participant State as PlayerState
+    participant Lastfm as Last.fm worker
+
+    loop every 1s
+      Worker->>DBus: Get PlayerState
+      Worker->>DBus: Get Metadata
+      DBus-->>Worker: status + metadata map
+      Worker->>Worker: map fields + optional Apple profile filter
+      alt accepted snapshot changed
+        Worker->>Arbiter: emit SourceEvent(snapshot)
+        Arbiter->>State: apply active-source snapshot
+        State->>Lastfm: publish now-playing update
+      else filtered/unchanged
+        Worker-->>Worker: no source event
+      end
+    end
+```
+
+#### Native D-Bus worker state flow
+
+```mermaid
+stateDiagram-v2
+    [*] --> Starting
+    Starting --> Connected: DBus connection opened
+    Starting --> Exit: invalid bus / DBus unavailable
+    Connected --> Polling
+    Polling --> Polling: read ok (snapshot filtered or unchanged)
+    Polling --> Emitting: accepted changed snapshot
+    Emitting --> Polling: SourceEvent sent
+    Polling --> RetryWait: DBus read error
+    RetryWait --> Polling: wait 1s and retry
+    Exit --> [*]
+```
 
 ### Using MPRIS input
 
