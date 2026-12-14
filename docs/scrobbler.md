@@ -218,6 +218,50 @@ report the same track.
 
 3. Ensure Shairport Sync is built/configured with DBus interface support.
 
+### DBus playback metadata fields used by `scrobbler`
+
+`scrobbler` polls DBus properties once per second and maps them to its playback
+snapshot.
+
+#### MPRIS backend (`LASTFM_INPUT_BACKEND=mpris`)
+
+- Interface/property reads:
+  - `org.mpris.MediaPlayer2.Player.PlaybackStatus`
+  - `org.mpris.MediaPlayer2.Player.Metadata`
+- Metadata keys:
+  - title: `xesam:title` (fallback: `title`)
+  - artist: `xesam:artist` (fallback: `artist`)
+  - album: `xesam:album` (fallback: `album`)
+  - track number: `xesam:trackNumber` (optional)
+  - duration: `mpris:length` (microseconds), fallback `duration`
+    (milliseconds)
+  - source identity (debug/context): `snam` / `xesam:snam`, `snua` /
+    `xesam:snua`
+
+#### Native Shairport DBus backend (`LASTFM_INPUT_BACKEND=dbus`)
+
+- Interface/property reads:
+  - `org.gnome.ShairportSync.RemoteControl.PlayerState`
+  - `org.gnome.ShairportSync.RemoteControl.Metadata`
+- Metadata keys:
+  - title: `xesam:title`, `itemname`, `title`, `minm`
+  - artist: `xesam:artist`, `artist`, `asar`
+  - album: `xesam:album`, `album`, `asal`
+  - track number: `xesam:trackNumber` (optional)
+  - duration: `mpris:length` (microseconds), `songtime`/`astm`/`duration`
+    (milliseconds)
+  - source identity (debug/context): `snam`, `snua`
+
+#### Apple Music profile filter (`LASTFM_APPLE_MUSIC_PROFILE_ONLY=1`)
+
+When enabled for DBus/MPRIS input, snapshots are accepted only if metadata
+contains:
+- `mpris:trackid` as ObjectPath
+- non-empty `xesam:artist`
+- non-empty `xesam:title`
+
+If these fields are missing, the snapshot is filtered out for that poll cycle.
+
 ### Using MPRIS input
 
 1. Select MPRIS mode in the service:
@@ -401,16 +445,6 @@ Authentication details for this application:
 cargo build --release -p scrobbler
 sudo install -m 755 target/release/scrobbler /usr/local/bin/
 ```
-
-## Upgrade from `lastfm-scrobbler`
-
-The Cargo package and executable are now named `scrobbler`. Update existing
-Cargo commands and service `ExecStart` paths accordingly. Existing systemd unit
-files are not renamed automatically; stop and disable the old unit, rename the
-unit file and update its references from `lastfm-scrobbler.service`, then
-reload systemd and enable the new `scrobbler` unit. The default SQLite queue path
-(`/var/lib/shairport-scrobbler/scrobble-queue.sqlite3`) is unchanged so queued
-scrobbles remain available after upgrading.
 
 ## Run as `systemd --user` services (headless-safe full stack)
 
