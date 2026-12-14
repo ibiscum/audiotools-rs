@@ -218,6 +218,133 @@ report the same track.
 
 3. Ensure Shairport Sync is built/configured with DBus interface support.
 
+### Native D-Bus integration (connection, metadata, lifecycle)
+
+This section covers native Shairport D-Bus: how `scrobbler` connects, which
+metadata it reads, and how the worker recovers or stops.
+
+#### How it connects
+
+- One worker thread is started for native Shairport D-Bus when:
+  - `LASTFM_INPUT_BACKEND=dbus`, or
+  - `LASTFM_INPUT_BACKEND=auto` with
+    `LASTFM_AUTO_SHAIRPORT_BACKEND=dbus`
+- Bus selection:
+  - `system` or `session`
+  - native backend uses `SHAIRPORT_DBUS_BUS` (default: `system`)
+- Service/path selection:
+  - `SHAIRPORT_DBUS_SERVICE` (default: `org.gnome.ShairportSync`)
+  - `SHAIRPORT_DBUS_PATH` (default: `/org/gnome/ShairportSync`)
+- Polling model:
+  - worker reads properties once per second using `org.freedesktop.DBus.Properties.Get`
+    through the Rust `dbus` proxy API.
+
+#### What it receives and processes
+
+The worker maps each D-Bus snapshot to internal playback state.
+
+- Status property:
+  - `org.gnome.ShairportSync.RemoteControl.PlayerState`
+- Metadata property:
+  - `org.gnome.ShairportSync.RemoteControl.Metadata`
+
+Metadata field mapping:
+
+- title
+  - `xesam:title`, `itemname`, `title`, `minm`
+- artist
+  - `xesam:artist`, `artist`, `asar`
+- album
+  - `xesam:album`, `album`, `asal`
+- track number (optional): `xesam:trackNumber`
+- duration
+  - `mpris:length` (microseconds), then `songtime`/`astm`/`duration`
+    (milliseconds)
+- source identity for diagnostics and source tracking:
+  - `snam`, `snua`
+
+#### Optional strict metadata filtering
+
+If `LASTFM_APPLE_MUSIC_PROFILE_ONLY=1` is set, native D-Bus snapshots are only
+accepted when all of the following are present:
+
+- `mpris:trackid` as ObjectPath
+- non-empty `xesam:artist`
+- non-empty `xesam:title`
+
+Snapshots not matching this profile are dropped for that poll cycle.
+
+#### Restart and graceful shutdown behavior
+
+- Runtime read errors do not stop the process:
+  - worker logs `DBus read error`
+  - waits one second
+  - retries on the next poll cycle
+- If D-Bus connection setup fails at startup (invalid bus name, bus not
+  available), startup fails fast and the process exits.
+- No custom signal/drain protocol is implemented in-app; shutdown is managed by
+  the service manager. With the provided user unit (`Restart=always`), service
+  restarts are handled by `systemd`.
+
+#### Requirements for correct operation
+
+- Backend must be selected correctly (`dbus` or `auto` with
+  `LASTFM_AUTO_SHAIRPORT_BACKEND=dbus`).
+- The chosen D-Bus service and object path must exist on the selected bus.
+- Shairport/bridge must publish metadata keys needed for track detection
+  (artist + title at minimum).
+- For user services, prefer `session` bus if your media services are running as
+  user units.
+- Verify availability before starting `scrobbler`:
+
+  ```bash
+  busctl --user list | grep -E 'Shairport'
+  busctl --user introspect org.gnome.ShairportSync /org/gnome/ShairportSync
+  ```
+
+  Use `busctl --system ...` instead when running on the system bus.
+
+#### Native D-Bus worker sequence
+
+```mermaid
+sequenceDiagram
+    participant Worker as Native DBus worker
+    participant DBus as Shairport DBus service
+    participant Arbiter as Source arbiter loop
+    participant State as PlayerState
+    participant Lastfm as Last.fm worker
+
+    loop every 1s
+      Worker->>DBus: Get PlayerState
+      Worker->>DBus: Get Metadata
+      DBus-->>Worker: status + metadata map
+      Worker->>Worker: map fields + optional Apple profile filter
+      alt accepted snapshot changed
+        Worker->>Arbiter: emit SourceEvent(snapshot)
+        Arbiter->>State: apply active-source snapshot
+        State->>Lastfm: publish now-playing update
+      else filtered/unchanged
+        Worker-->>Worker: no source event
+      end
+    end
+```
+
+#### Native D-Bus worker state flow
+
+```mermaid
+stateDiagram-v2
+    [*] --> Starting
+    Starting --> Connected: DBus connection opened
+    Starting --> Exit: invalid bus / DBus unavailable
+    Connected --> Polling
+    Polling --> Polling: read ok (snapshot filtered or unchanged)
+    Polling --> Emitting: accepted changed snapshot
+    Emitting --> Polling: SourceEvent sent
+    Polling --> RetryWait: DBus read error
+    RetryWait --> Polling: wait 1s and retry
+    Exit --> [*]
+```
+
 ### Using MPRIS input
 
 1. Select MPRIS mode in the service:

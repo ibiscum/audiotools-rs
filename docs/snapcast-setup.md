@@ -109,7 +109,7 @@ sudo -A systemctl enable --now shairport-sync
 In [/etc/mpd.conf](/etc/mpd.conf), add/update these `audio_output` blocks:
 
 ```conf
-# use this block only if MPD should feed DAC locally 
+# use this block only if MPD should feed DAC locally
 # audio_output {
 #    type            "alsa"
 #    name            "HiFiBerry DAC+ Pro (local)"
@@ -129,7 +129,7 @@ audio_output {
 
 ## 3. Snapserver (read MPD FIFO + standalone AirPlay FIFO)
 
-In [/etc/snapserver.conf](/etc/snapserver.conf), set stream sources:
+In `/etc/snapserver.conf`, set stream sources:
 
 ```conf
 [stream]
@@ -139,8 +139,8 @@ source = pipe:///tmp/snapfifo-airplay?name=AirPlay&mode=read&sampleformat=44100:
 
 ## 4. Snapclient on same machine (ALSA output with hardware mixer)
 
-In [/etc/default/snapclient](/etc/default/snapclient), use URL-style server
-configuration (recommended over deprecated `--host`/`--port`):
+In `/etc/default/snapclient`, use URL-style server
+configuration (recommended over deprecated `--host --port`):
 
 ```bash
 SNAPCLIENT_OPTS="--player alsa --soundcard hw:sndrpihifiberry,0 --mixer hardware:Digital ws://<SNAPSERVER_HOST>:1780"
