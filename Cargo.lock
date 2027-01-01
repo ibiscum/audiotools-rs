@@ -2049,9 +2049,9 @@ dependencies = [
 
 [[package]]
 name = "scrobl"
-version = "0.3.0"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c95310bccaeb9923a5feeef3c19e8bec30c3a79da5d6760ef508ea11ab02e3cb"
+checksum = "ceb5fbe7fea172470bec780562b84203cab63953f1c36f591fc8cb98df9adf31"
 dependencies = [
  "bytes",
  "form_urlencoded",
